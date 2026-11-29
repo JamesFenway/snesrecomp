@@ -1480,7 +1480,7 @@ void RtlAudioRewindProducer(uint32_t cursor) {
   RtlApuUnlock();
 }
 
-void RtlSaveLoad(int cmd, int slot) {
+bool RtlSaveLoad(int cmd, int slot) {
   char name[128];
   RtlEnsureSaveDir();
   RtlSaveSlotPath(slot, name, sizeof(name));
@@ -1492,9 +1492,8 @@ void RtlSaveLoad(int cmd, int slot) {
   host_report_breadcrumb("savestate %s: %s",
       cmd == kSaveLoad_Save ? "save" : "load", name);
   if (cmd == kSaveLoad_Save)
-    RtlSaveSnapshot(name);
-  else
-    RtlLoadSnapshot(name);
+    return RtlSaveSnapshot(name);
+  return RtlLoadSnapshot(name);
 }
 
 

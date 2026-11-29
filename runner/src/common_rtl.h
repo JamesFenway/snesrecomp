@@ -288,7 +288,8 @@ enum {
   kSaveLoad_Load = 2,
 };
 
-void RtlSaveLoad(int cmd, int slot);
+/* Returns false when the snapshot could not be written or read. */
+bool RtlSaveLoad(int cmd, int slot);
 void RtlApuLock();
 void RtlApuUnlock();
 void RtlRenderAudio(int16 *audio_buffer, int samples, int channels);

@@ -4920,8 +4920,8 @@ error_reading:;
       }
       int ss = debug_server_consume_savestate();
       if (ss >= 0 && !g_netplay_session) {
-        RtlSaveLoad(kSaveLoad_Save, ss);
-        snes_savestate_menu_note_slot_saved(ss);
+        if (RtlSaveLoad(kSaveLoad_Save, ss))
+          snes_savestate_menu_note_slot_saved(ss);
       }
     }
     double before_debug_wait = MonotonicSeconds();
@@ -5540,10 +5540,10 @@ static void HandleCommand(uint32 j, bool pressed) {
     RtlSaveLoad(kSaveLoad_Load, j - kKeys_Load);
     GameReset();
   } else if (j <= kKeys_Save_Last) {
-    RtlSaveLoad(kSaveLoad_Save, j - kKeys_Save);
     /* The browser's picture, name and date follow a hotkey save too; it
      * used to keep showing the state that was saved over. */
-    snes_savestate_menu_note_slot_saved(j - kKeys_Save);
+    if (RtlSaveLoad(kSaveLoad_Save, j - kKeys_Save))
+      snes_savestate_menu_note_slot_saved(j - kKeys_Save);
   } else {
     switch (j) {
     case kKeys_Fullscreen:
