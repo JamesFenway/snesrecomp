@@ -41,11 +41,18 @@ typedef struct PmItem {
   SnesPauseAction action;
 } PmItem;
 
-static PmItem s_items[8];
+static PmItem s_items[10];
 static int s_item_count;
 static char s_title[40] = "PAUSED";
 
 static const SnesPauseOptionsSource *s_options;
+/* A game's own page (snes_pause_menu_set_extra_page): listed after OPTIONS,
+ * drawn like it, handled here alone (no action reaches the host). */
+static const SnesPauseOptionsSource *s_extra;
+static char s_extra_label[24];
+static char s_extra_title[24];
+/* The page up: s_options or s_extra. */
+static const SnesPauseOptionsSource *s_page;
 static int s_to_launcher;
 static int s_rewind;   /* REWIND listed (snes_pause_menu_set_rewind) */
 
@@ -84,6 +91,7 @@ static void build_items(void)
   s_items[n++] = (PmItem){ "SAVE", SNES_PAUSE_SAVE };
   s_items[n++] = (PmItem){ "LOAD", SNES_PAUSE_LOAD };
   if (s_options) s_items[n++] = (PmItem){ "OPTIONS", SNES_PAUSE_OPTIONS };
+  if (s_extra) s_items[n++] = (PmItem){ s_extra_label, SNES_PAUSE_EXTRA_PAGE };
   s_items[n++] = (PmItem){ "BACK TO MENU", SNES_PAUSE_TITLE };
   s_items[n++] = (PmItem){ s_to_launcher ? "BACK TO LAUNCHER" : "QUIT GAME", SNES_PAUSE_QUIT };
   s_item_count = n;
@@ -102,6 +110,26 @@ void snes_pause_menu_configure(const char *title, const SnesPauseOptionsSource *
   }
   s_options = options && options->count && options->get && options->change ? options : NULL;
   s_to_launcher = to_launcher;
+  build_items();
+}
+
+static void upper_copy(char *dst, size_t cap, const char *src)
+{
+  size_t i;
+  snprintf(dst, cap, "%s", src ? src : "");
+  for (i = 0; dst[i]; i++)
+    if (dst[i] >= 'a' && dst[i] <= 'z') dst[i] = (char)(dst[i] - 32);
+}
+
+void snes_pause_menu_set_extra_page(const char *item_label, const char *page_title,
+                                    const SnesPauseOptionsSource *source)
+{
+  if (s_on_options && s_page == s_extra) s_on_options = 0;
+  s_extra = source && source->count && source->get && item_label && item_label[0]
+      ? source : NULL;
+  upper_copy(s_extra_label, sizeof(s_extra_label), item_label);
+  upper_copy(s_extra_title, sizeof(s_extra_title),
+             page_title && page_title[0] ? page_title : item_label);
   build_items();
 }
 
@@ -193,13 +221,13 @@ uint32_t snes_pause_menu_filter_guest_input(uint32_t inputs, int *open_now)
 
 static int opt_count(void)
 {
-  return s_options ? s_options->count() : 0;
+  return s_page ? s_page->count() : 0;
 }
 
 static int opt_row(int i, SnesPauseOptionRow *r)
 {
   memset(r, 0, sizeof(*r));
-  return i >= 0 && i < opt_count() && s_options->get(i, r);
+  return i >= 0 && i < opt_count() && s_page->get(i, r);
 }
 
 static int opt_selectable(int i)
@@ -239,11 +267,11 @@ static void opt_move(int dir)
 static void opt_change(int delta)
 {
   SnesPauseOptionRow r;
-  if (!opt_row(s_opt_sel, &r) || r.heading || r.disabled) return;
+  if (!s_page->change || !opt_row(s_opt_sel, &r) || r.heading || r.disabled) return;
   {
     /* A feature switched on or off adds or removes rows, its own and (a
      * rival switched off) ones above it: follow the row it says it is now. */
-    const int now = s_options->change(s_opt_sel, delta);
+    const int now = s_page->change(s_opt_sel, delta);
     s_opt_sel = opt_settle(now >= 0 ? now : s_opt_sel, 1);
   }
   s_dirty = 1;
@@ -292,9 +320,18 @@ static void choose(void)
       s_confirm_action = a;
       return;
     }
+    if (a == SNES_PAUSE_EXTRA_PAGE) {
+      /* The game's page: nothing for the host to do. */
+      s_page = s_extra;
+      s_on_options = 1;
+      s_opt_top = 0;
+      s_opt_sel = opt_settle(0, 1);
+      return;
+    }
     s_action = a;
     if (a == SNES_PAUSE_RESUME) snes_pause_menu_close();
     if (a == SNES_PAUSE_OPTIONS) {
+      s_page = s_options;
       s_on_options = 1;
       s_opt_top = 0;
       s_opt_sel = opt_settle(0, 1);
@@ -306,7 +343,7 @@ static void back(void)
 {
   if (s_on_options) {
     s_on_options = 0;
-    s_action = SNES_PAUSE_OPTIONS_DONE;
+    if (s_page == s_options) s_action = SNES_PAUSE_OPTIONS_DONE;
     s_dirty = 1;
     return;
   }
@@ -484,7 +521,8 @@ static void rasterize_options(void)
   const int box_h = head_h + 8 + shown * PO_ROW_H + 8 + help_h + note_h + foot_h;
   const int bx = (PM_W - PO_BOX_W) / 2, by = (PM_H - box_h) / 2;
   const int cx = PM_W / 2;
-  const char *note = s_options && s_options->note ? s_options->note() : NULL;
+  const int fixed = !s_page || !s_page->change;   /* a page to read only */
+  const char *note = s_page && s_page->note ? s_page->note() : NULL;
   SnesPauseOptionRow r, sel_row;
   char buf[80];
   int i, y;
@@ -495,7 +533,8 @@ static void rasterize_options(void)
   pm_box(bx, by, PO_BOX_W, box_h);
   pm_fill(bx, by, PO_BOX_W, head_h, PM_COL_HEAD);
   pm_stroke(bx, by, PO_BOX_W, box_h, PM_COL_EDGE);
-  text_centered(cx, by + 8, "OPTIONS", PM_COL_GOLD, 2);
+  text_centered(cx, by + 8, s_page == s_extra ? s_extra_title : "OPTIONS",
+                PM_COL_GOLD, 2);
   text_centered(cx, by + 28, s_title, PM_COL_DIM, 1);
 
   y = by + head_h + 8;
@@ -521,7 +560,7 @@ static void rasterize_options(void)
         pm_stroke(bx + 10, y, PO_BOX_W - 20, PO_ROW_H - 2,
                   PM_COL_SEL_EDGE);
       }
-      snprintf(val, sizeof(val), (sel && !r.disabled) ? "< %s >" : "%s", r.value);
+      snprintf(val, sizeof(val), (sel && !r.disabled && !fixed) ? "< %s >" : "%s", r.value);
       vscale = (int)strlen(val) * 16 <= 176 ? 2 : 1;
       vw = (int)strlen(val) * 8 * vscale;
       pm_text(right - vw, y + (vscale == 2 ? 3 : 7), val,
@@ -553,12 +592,18 @@ static void rasterize_options(void)
   {
     const int fy = by + box_h - foot_h;
     pm_fill(bx + 1, fy, PO_BOX_W - 2, foot_h - 1, PM_COL_HEAD);
-    snes_ovl_draw_button(s_panel, PM_W, PM_H, bx + 20, fy + 11, 'A', SNES_OVL_COL_A);
-    pm_text(bx + 44, fy + 16, "OR < > CHANGE", PM_COL_TEXT, 1);
-    snes_ovl_draw_button(s_panel, PM_W, PM_H, bx + 176, fy + 11, 'B', SNES_OVL_COL_B);
-    pm_text(bx + 200, fy + 16, "BACK", PM_COL_TEXT, 1);
-    pm_text(bx + 264, fy + 16, "UP/DOWN PICK A ROW",
-            PM_COL_DIM, 1);
+    if (fixed) {
+      snes_ovl_draw_button(s_panel, PM_W, PM_H, bx + 20, fy + 11, 'B', SNES_OVL_COL_B);
+      pm_text(bx + 44, fy + 16, "BACK", PM_COL_TEXT, 1);
+      pm_text(bx + 108, fy + 16, "UP/DOWN PICK A ROW", PM_COL_DIM, 1);
+    } else {
+      snes_ovl_draw_button(s_panel, PM_W, PM_H, bx + 20, fy + 11, 'A', SNES_OVL_COL_A);
+      pm_text(bx + 44, fy + 16, "OR < > CHANGE", PM_COL_TEXT, 1);
+      snes_ovl_draw_button(s_panel, PM_W, PM_H, bx + 176, fy + 11, 'B', SNES_OVL_COL_B);
+      pm_text(bx + 200, fy + 16, "BACK", PM_COL_TEXT, 1);
+      pm_text(bx + 264, fy + 16, "UP/DOWN PICK A ROW",
+              PM_COL_DIM, 1);
+    }
   }
   s_dirty = 0;
 }

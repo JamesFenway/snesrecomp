@@ -48,6 +48,7 @@ typedef enum SnesPauseAction {
   SNES_PAUSE_QUIT,     /* back to the launcher, or quit (confirmed) */
   SNES_PAUSE_OPTIONS_DONE,  /* left the OPTIONS page (B), back on the list */
   SNES_PAUSE_REWIND,   /* open the rewind filmstrip; the menu stays open */
+  SNES_PAUSE_EXTRA_PAGE,  /* internal: the game's page; never reaches the host */
 } SnesPauseAction;
 
 /* The OPTIONS page: rows the host supplies (volume, mods, ...), drawn and
@@ -80,6 +81,15 @@ typedef struct SnesPauseOptionsSource {
  * The source must outlive the menu. */
 void snes_pause_menu_configure(const char *title, const SnesPauseOptionsSource *options,
                                int to_launcher);
+
+/* A game's own page, listed after OPTIONS as `item_label` (ACHIEVEMENTS, ...)
+ * and drawn like the OPTIONS page under `page_title` (NULL = the label).
+ * The menu handles it alone: choosing it, moving on it and B back report no
+ * action to the host. With `change` NULL the page is read only (no < >, the
+ * footer says B BACK). NULL `source` removes the item. The source must
+ * outlive the menu. Zero calls keep the menu exactly as before. */
+void snes_pause_menu_set_extra_page(const char *item_label, const char *page_title,
+                                    const SnesPauseOptionsSource *source);
 
 /* A game's own look for the panel (both pages and the NO / YES question).
  * Layout, rows and navigation stay the module's; only the drawing changes.

@@ -75,6 +75,16 @@ static int fake_change(int i, int delta) {
 static const char *fake_note(void) { return g_changes ? "RESTARTS THE GAME" : NULL; }
 static const SnesPauseOptionsSource g_fake = { fake_count, fake_get, fake_change, fake_note };
 
+/* A read-only page of the game's (ACHIEVEMENTS). */
+static int extra_count(void) { return 3; }
+static int extra_get(int i, SnesPauseOptionRow *r) {
+  if (i == 0) { snprintf(r->label, sizeof(r->label), "1 OF 2 UNLOCKED"); r->heading = 1; return 1; }
+  snprintf(r->label, sizeof(r->label), i == 1 ? "FIRST" : "SECOND");
+  snprintf(r->value, sizeof(r->value), i == 1 ? "UNLOCKED" : "LOCKED");
+  return 1;
+}
+static const SnesPauseOptionsSource g_extra = { extra_count, extra_get, NULL, NULL };
+
 int main(void) {
   uint32_t t = 1000;
   int frames, opened;
@@ -262,6 +272,35 @@ int main(void) {
     CHECK(px[(h / 2) * w + w / 2] >> 24 == 0xFF);
     CHECK(g_style_box == 1);
     snes_pause_menu_close();
+  }
+
+  /* The game's own page: listed after OPTIONS, entered and left with no
+   * action for the host, read only. */
+  {
+    const uint32_t *px; int w, h, i;
+    snes_pause_menu_set_extra_page("Achievements", NULL, &g_extra);
+    snes_pause_menu_set_rewind(0);
+    snes_pause_menu_open();
+    snes_pause_menu_rearm(0);
+    for (i = 0; i < 4; i++) nav(SNES_PAD_DOWN, &t);   /* SAVE LOAD OPTIONS ACHIEVEMENTS */
+    nav(SNES_PAD_A, &t);
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_NONE);
+    CHECK(snes_pause_menu_overlay_image(&px, &w, &h));
+    nav(SNES_PAD_RIGHT, &t);                /* nothing to change */
+    nav(SNES_PAD_A, &t);
+    nav(SNES_PAD_DOWN, &t);
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_NONE);
+    nav(SNES_PAD_B, &t);                    /* back to the list, no OPTIONS_DONE */
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_NONE);
+    CHECK(snes_pause_menu_is_open());
+    nav(SNES_PAD_UP, &t);                   /* OPTIONS: still the host's page */
+    nav(SNES_PAD_A, &t);
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_OPTIONS);
+    nav(SNES_PAD_B, &t);
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_OPTIONS_DONE);
+    nav(SNES_PAD_B, &t);
+    CHECK(snes_pause_menu_take_action() == SNES_PAUSE_RESUME);
+    snes_pause_menu_set_extra_page(NULL, NULL, NULL);
   }
 
   puts(g_fail ? "pause_menu: FAIL" : "pause_menu: ok");
