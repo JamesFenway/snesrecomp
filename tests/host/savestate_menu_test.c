@@ -43,6 +43,17 @@ void snes_osd_push_slot_saved(int slot) { (void)slot; }
 void snes_osd_push_slot_loaded(int slot) { (void)slot; }
 void snes_osd_push_slot_empty(int slot) { (void)slot; }
 
+static const char *stage_name;
+static const char *label_fn(void) { return stage_name; }
+
+static void read_text(const char *path, char *out, size_t cap) {
+    FILE *f = fopen(path, "r");
+    out[0] = 0;
+    if (!f) return;
+    if (!fgets(out, (int)cap, f)) out[0] = 0;
+    fclose(f);
+}
+
 static void open_menu(void) {
     snes_savestate_menu_poll_open(0);
     assert(snes_savestate_menu_poll_open((1u << 2) | (1u << 11)));
@@ -102,7 +113,30 @@ int main(void) {
     assert(snes_savestate_menu_selected() == 0);
     assert(!snes_savestate_menu_netplay_write_slot(SNES_SAVESTATE_QUICK_SLOT));
     snes_savestate_menu_close();
+    online = 0;
+
+    /* Labels: the game's name for the moment goes beside the slot, in
+     * capitals; a later save with no name drops the old one. */
+    char label[128], text[64];
+    snes_savestate_menu_set_label(label_fn);
+    stage_name = "4-1 Coney Island\x01";
+    assert(RtlSaveSnapshot("menu-test-2.sav"));
+    snes_savestate_menu_note_slot_saved(2);
+    read_text("menu-test-2.sav.label", text, sizeof(text));
+    assert(strcmp(text, "4-1 CONEY ISLAND\n") == 0);
+    snes_savestate_menu_open_mode(SNES_SSM_MODE_LOAD, 0);
+    const uint32_t *px; int pw, ph;
+    assert(snes_savestate_menu_overlay_image(&px, &pw, &ph) && pw == SNES_SSM_W);
+    snes_savestate_menu_close();
+    stage_name = NULL;
+    snes_savestate_menu_note_slot_saved(2);
+    f = fopen("menu-test-2.sav.label", "r");
+    assert(!f);
+    snes_savestate_menu_set_label(NULL);
+    snprintf(label, sizeof(label), "menu-test-2.sav.thumb");
+    remove(label); remove("menu-test-2.sav");
+
     remove(path); remove(thumb); remove("menu-test-0.sav");
-    puts("Save browser: centered aspect, quick slot, thumbnail and numbered isolation passed");
+    puts("Save browser: centered aspect, quick slot, thumbnail, labels and numbered isolation passed");
     return 0;
 }

@@ -4810,6 +4810,9 @@ error_reading:;
   g_state_generation = RtlStateGeneration();
 
   snes_savestate_menu_set_compose(ComposeStateThumbnail);
+  /* The slot browser names each save with the game's CONTINUE label (the
+   * stage), when the game has one. */
+  snes_savestate_menu_set_label(g_game->continue_label);
   host_report_breadcrumb("entering main loop");
 
   while (running) {
@@ -4916,8 +4919,10 @@ error_reading:;
         GameReset();
       }
       int ss = debug_server_consume_savestate();
-      if (ss >= 0 && !g_netplay_session)
+      if (ss >= 0 && !g_netplay_session) {
         RtlSaveLoad(kSaveLoad_Save, ss);
+        snes_savestate_menu_note_slot_saved(ss);
+      }
     }
     double before_debug_wait = MonotonicSeconds();
     if (!g_netplay_session) debug_server_wait_if_paused();
@@ -5536,6 +5541,9 @@ static void HandleCommand(uint32 j, bool pressed) {
     GameReset();
   } else if (j <= kKeys_Save_Last) {
     RtlSaveLoad(kSaveLoad_Save, j - kKeys_Save);
+    /* The browser's picture, name and date follow a hotkey save too; it
+     * used to keep showing the state that was saved over. */
+    snes_savestate_menu_note_slot_saved(j - kKeys_Save);
   } else {
     switch (j) {
     case kKeys_Fullscreen:
