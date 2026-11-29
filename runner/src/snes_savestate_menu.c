@@ -97,6 +97,9 @@ static int s_thumbs_scanned;
 static uint32_t s_live_thumb[SSM_THUMB_W * SSM_THUMB_H];
 static int s_have_live_thumb;
 static SnesSavestateComposeFn s_compose;
+static SnesSavestateLabelFn s_label_fn;
+#define SSM_LABEL_MAX 32
+static char s_labels[SSM_SLOTS][SSM_LABEL_MAX];
 static void sample_thumb(const uint32_t *fb, int w, int h);
 
 /* Footer feedback remains visible while the browser is open. */
@@ -248,13 +251,66 @@ static void write_thumb(int slot, const uint32_t *src)
     fclose(f);
 }
 
+static void label_path(int slot, char *buf, size_t cap)
+{
+    char sav[192];
+    RtlSaveSlotPath(slot, sav, sizeof(sav));
+    snprintf(buf, cap, "%s.label", sav);
+}
+
+/* Keep what the overlay fonts can draw: printable ASCII, upper case. */
+static void clean_label(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (; in && *in && n + 1 < cap; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (c == '\n' || c == '\r') break;
+        if (c < 0x20 || c > 0x7E) continue;
+        out[n++] = (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
+    }
+    out[n] = '\0';
+}
+
+static void read_label(int slot, char *out)
+{
+    char path[256], raw[96];
+    FILE *f;
+    out[0] = '\0';
+    if (!slot_exists(slot)) return;
+    label_path(slot, path, sizeof(path));
+    f = fopen(path, "r");
+    if (!f) return;
+    if (fgets(raw, sizeof(raw), f)) clean_label(raw, out, SSM_LABEL_MAX);
+    fclose(f);
+}
+
+/* The label of the moment just saved, or no file when there is none, so a
+ * slot saved over never shows the stage of the state it replaced. */
+static void write_label(int slot)
+{
+    char path[256], text[SSM_LABEL_MAX];
+    FILE *f;
+    label_path(slot, path, sizeof(path));
+    clean_label(s_label_fn ? s_label_fn() : NULL, text, sizeof(text));
+    if (!text[0]) {
+        remove(path);
+        return;
+    }
+    f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", text);
+    fclose(f);
+}
+
 /* Rescan every slot's sidecar. Only on open and after a save, not per frame:
  * this is twelve file opens. */
 static void refresh_thumbs(void)
 {
     int i;
-    for (i = 0; i < SSM_SLOTS; i++)
+    for (i = 0; i < SSM_SLOTS; i++) {
         s_have_thumb[i] = read_thumb(i, s_thumbs[i]);
+        read_label(i, s_labels[i]);
+    }
     s_thumbs_scanned = 1;
 }
 
@@ -264,7 +320,7 @@ static void format_slot_status(int slot, char *out, size_t cap)
     struct tm tmv;
     if (!out || cap == 0) return;
     if (!slot_mtime(slot, &mt)) {
-        snprintf(out, cap, "NEW SLOT");
+        snprintf(out, cap, s_mode == SNES_SSM_MODE_LOAD ? "EMPTY" : "NEW SLOT");
         return;
     }
 #ifdef _WIN32
@@ -365,13 +421,16 @@ static void rasterize_panel_styled(void)
             fill_rect(s_panel, SSM_ROWS_X + 88, y + 3,
                       SSM_TILE_W, SSM_TILE_H, 0xFF000000u);
             st_text(SSM_ROWS_X + 122, y + 46,
-                    slot_exists(i) ? "SAVED" : "NEW", st->col_dim, 1);
+                    slot_exists(i) ? "SAVED" : s_mode == SNES_SSM_MODE_LOAD ? "EMPTY" : "NEW",
+                    st->col_dim, 1);
         }
         st_stroke(SSM_ROWS_X + 88, y + 3, SSM_TILE_W, SSM_TILE_H,
                   sel ? st->col_accent : st->col_edge);
 
         format_slot_status(i, buf, sizeof(buf));
         st_text(SSM_ROWS_X + 222, y + 42, buf, fg, 1);
+        if (s_labels[i][0])
+            st_text(SSM_ROWS_X + 222, y + 60, s_labels[i], sel ? st->col_text : st->col_dim, 1);
         if (sel)
             st_text(SSM_ROWS_X + SSM_ROWS_W - 72, y + 84, "SELECT", st->col_accent, 1);
     }
@@ -466,12 +525,14 @@ static void rasterize_panel(void)
              * which, rather than showing "NEW" over a slot that would
              * overwrite something. */
             draw_text(s_panel, SSM_ROWS_X + 122, y + 46,
-                      slot_exists(i) ? "SAVED" : "NEW",
+                      slot_exists(i) ? "SAVED" : s_mode == SNES_SSM_MODE_LOAD ? "EMPTY" : "NEW",
                       slot_exists(i) ? 0xFF9AA3B2u : 0xFF707887u, 1);
         }
 
         format_slot_status(i, buf, sizeof(buf));
         draw_text(s_panel, SSM_ROWS_X + 222, y + 42, buf, sub, 1);
+        if (s_labels[i][0])
+            draw_text(s_panel, SSM_ROWS_X + 222, y + 60, s_labels[i], 0xFF9AA3B2u, 1);
         if (sel)
             draw_text(s_panel, SSM_ROWS_X + SSM_ROWS_W - 72, y + 84,
                       "SELECT", 0xFFFFD24Du, 1);
@@ -866,6 +927,11 @@ void snes_savestate_menu_set_compose(SnesSavestateComposeFn compose)
     s_compose = compose;
 }
 
+void snes_savestate_menu_set_label(SnesSavestateLabelFn label)
+{
+    s_label_fn = label;
+}
+
 void snes_savestate_menu_note_frame(const uint32_t *fb, int w, int h)
 {
     /* A netplay host's menu opens before every peer has run to the pause
@@ -892,6 +958,7 @@ void snes_savestate_menu_note_slot_saved(int slot)
 {
     if (slot < 0 || slot >= SSM_SLOTS) return;
     if (s_have_live_thumb) write_thumb(slot, s_live_thumb);
+    write_label(slot);
     refresh_thumbs();
     s_dirty = 1;
 }

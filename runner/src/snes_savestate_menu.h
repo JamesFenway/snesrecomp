@@ -103,6 +103,13 @@ void snes_savestate_menu_viewport(int width, int height,
 typedef int (*SnesSavestateComposeFn)(uint32_t *dst, size_t cap, int *w, int *h);
 void snes_savestate_menu_set_compose(SnesSavestateComposeFn compose);
 
+/* Optional: a short name for the moment being saved (the stage, say), read
+ * as each slot is written and shown under its date ("4-1 CONEY ISLAND").
+ * NULL or "" = no name for that slot. Kept in a `<slot>.label` sidecar
+ * beside the state, as the thumbnail is in `<slot>.thumb`. */
+typedef const char *(*SnesSavestateLabelFn)(void);
+void snes_savestate_menu_set_label(SnesSavestateLabelFn label);
+
 /* A game's own look for the browser: the same style the pause menu takes
  * (snes_pause_menu.h). The layout stays; the style's background and box
  * decoration fill the panel (which stays opaque), its text callback draws
