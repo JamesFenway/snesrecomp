@@ -245,6 +245,16 @@ void snesrecomp_desktop_set_widescreen(int enabled);
  * that just changed its presentation settings). */
 void snesrecomp_desktop_request_clock_reset(void);
 
+/* Rumble on player 1's pad: low/high are the low- and high-frequency
+ * motors (0..0xFFFF), ms how long (a new call replaces the one running;
+ * 0, 0, 0 stops it). Nothing happens without a pad that can rumble, on a
+ * run-ahead speculative frame, or when SNESRECOMP_RUMBLE=0. The title
+ * decides when and how hard (it owns the setting); the host only drives
+ * the motors. SNESRECOMP_RUMBLE_LOG=1 prints every request with the frame
+ * (headless checks: works with no pad at all). Returns 1 when a pad took
+ * it. */
+int snesrecomp_desktop_rumble(uint16_t low, uint16_t high, uint32_t ms);
+
 #ifdef __cplusplus
 }
 #endif

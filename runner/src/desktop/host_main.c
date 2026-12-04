@@ -267,6 +267,59 @@ int snesrecomp_desktop_frame_width(void) { return g_snes_width > 0 ? g_snes_widt
 int snesrecomp_desktop_frame_height(void) { return g_snes_height > 0 ? g_snes_height : 224; }
 void snesrecomp_desktop_request_clock_reset(void) { g_reset_clock = true; }
 
+/* See host_main.h. Player 1's seat: a game controller through
+ * SDL_GameControllerRumble (the Steam Deck's motors, through Steam Input
+ * in Game Mode), a raw joystick through SDL_JoystickRumble. */
+static GamepadInfo g_gamepad[2];
+int snesrecomp_desktop_rumble(uint16_t low, uint16_t high, uint32_t ms) {
+  static int s_env = -1, s_log = -1;
+  const GamepadInfo *gi = &g_gamepad[0];
+  int ok = 0;
+  if (s_env < 0) {
+    const char *e = getenv("SNESRECOMP_RUMBLE");
+    s_env = !(e && e[0] == '0');
+    e = getenv("SNESRECOMP_RUMBLE_LOG");
+    s_log = e && e[0] && e[0] != '0';
+  }
+  if (!s_env || RtlSpeculativeFrame()) return 0;
+  if (gi->joystick_id != (SDL_JoystickID)-1) {
+#if SNESRECOMP_SDL3
+    if (gi->raw_joystick && gi->joystick) {
+      ok = SDL_RumbleJoystick(gi->joystick, low, high, ms);
+    } else {
+      SDL_Gamepad *gc = SDL_GetGamepadFromID(gi->joystick_id);
+      ok = gc && SDL_RumbleGamepad(gc, low, high, ms);
+    }
+#else
+    if (gi->raw_joystick && gi->joystick) {
+      ok = SDL_JoystickRumble(gi->joystick, low, high, ms) == 0;
+    } else {
+      SDL_GameController *gc = SDL_GameControllerFromInstanceID(gi->joystick_id);
+      ok = gc && SDL_GameControllerRumble(gc, low, high, ms) == 0;
+    }
+#endif
+  }
+  if (s_log)
+    fprintf(stderr, "[rumble] frame %d low %u high %u ms %u%s\n",
+            snes_frame_counter, (unsigned)low, (unsigned)high, (unsigned)ms,
+            ok ? "" : " (no pad)");
+  return ok;
+}
+
+static void StopRumble(void) {
+  const GamepadInfo *gi = &g_gamepad[0];
+  if (gi->joystick_id == (SDL_JoystickID)-1) return;
+#if SNESRECOMP_SDL3
+  if (gi->raw_joystick && gi->joystick) SDL_RumbleJoystick(gi->joystick, 0, 0, 0);
+  else if (SDL_GetGamepadFromID(gi->joystick_id))
+    SDL_RumbleGamepad(SDL_GetGamepadFromID(gi->joystick_id), 0, 0, 0);
+#else
+  if (gi->raw_joystick && gi->joystick) SDL_JoystickRumble(gi->joystick, 0, 0, 0);
+  else if (SDL_GameControllerFromInstanceID(gi->joystick_id))
+    SDL_GameControllerRumble(SDL_GameControllerFromInstanceID(gi->joystick_id), 0, 0, 0);
+#endif
+}
+
 static double MonotonicSeconds(void) {
 #if defined(__linux__)
   /* Match the clock used by Linux sleep/audio scheduling. SDL's performance
@@ -438,7 +491,6 @@ static unsigned g_present_frame;
 static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 4 * 240];
 #endif
 
-static GamepadInfo g_gamepad[2];
 
 extern Snes *g_snes;
 
@@ -3901,6 +3953,7 @@ static void RunPauseMenuLoop(bool *running, const char **exit_reason) {
                          "(pad B or Select+Start, Escape on the keyboard)");
   snes_pause_menu_set_rewind(snes_rewind_enabled());
   snes_pause_menu_open();
+  StopRumble();      /* a death's long rumble must not run on under the menu */
   g_turbo = false;   /* follows a held key; the menu eats the release */
   g_overlay_modal = true;
   SetAudioPaused(true);
