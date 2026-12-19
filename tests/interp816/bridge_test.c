@@ -1088,6 +1088,24 @@ int main(void) {
       interp_bridge_set_master_deadline(0);
       g_aot_nested_wait = 0; }
 
+    /* Start a two-JMP wait at ring slot 63. Both PCs share their low
+     * six bits. After wrap, slot 1 must win over slot 63 at the third
+     * visit to $803F, just as in an ascending scan of all slots. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      memset(RAM + 0x8000, 0xEA, 63);
+      const uint8_t forward[] = {0x4C,0x7F,0x80};
+      const uint8_t back[] = {0x4C,0x3F,0x80};
+      load(0x803F, forward, sizeof forward);
+      load(0x807F, back, sizeof back);
+      interp_bridge_set_master_deadline(20000);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      printf("S8i quiescent ring wrap and PC collision\n");
+      CHECK(rc == 1 && interp_bridge_lle_took_quiescent(),
+            "expected stable wait before the deadline, rc=%d", rc);
+      CHECK(interp_bridge_lle_resume_pc() == 0x00803F,
+            "wrong wait PC $%06X", (unsigned)interp_bridge_lle_resume_pc());
+      interp_bridge_set_master_deadline(0); }
+
     /* S9: the same rewrite below the paired AOT root belongs to a compiled
      * ancestor, not directly to the scheduler interpreter.  Finish that
      * ancestor's epilogue in the nested tier, propagate SKIP_1 through its

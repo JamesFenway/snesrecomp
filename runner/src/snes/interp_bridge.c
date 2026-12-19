@@ -1608,6 +1608,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     } QuiescentState;
     QuiescentState qring[64];
     memset(qring, 0, sizeof qring);
+    /* Bit i identifies slot i in the ring. Index by low PC bits so the
+     * common case can skip unrelated instructions. Preserve ascending
+     * slot order because the first matching state supplies repeats. */
+    uint64_t qslots[64] = {0};
     /* Stable-poll detector state: the architectural state at the last few
      * loop heads this frame branched back to (see the detector below). */
     typedef struct PollHeadState {
@@ -2030,7 +2034,15 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             now.d=in.d; now.mf=in.mf; now.xf=in.xf; now.e=in.e;
             now.write_epoch=g_interp_bridge_write_epoch; now.step=steps;
             now.continuous_read_epoch=s_interp_continuous_read_epoch;
-            for (unsigned qi=0; qi<64; qi++) {
+            uint64_t candidates = qslots[pc_before & 63u];
+            while (candidates) {
+#if defined(__GNUC__) || defined(__clang__)
+                unsigned qi = (unsigned)__builtin_ctzll(candidates);
+#else
+                unsigned qi = 0;
+                while (!(candidates & (UINT64_C(1) << qi))) ++qi;
+#endif
+                candidates &= candidates - 1;
                 QuiescentState *old=&qring[qi];
                 if (old->step && steps-old->step<=256 &&
                     old->pc==now.pc && old->a==now.a && old->x==now.x &&
@@ -2067,7 +2079,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     break;
                 }
             }
-            qring[steps & 63]=now;
+            unsigned slot = (unsigned)steps & 63u;
+            uint64_t bit = UINT64_C(1) << slot;
+            qslots[qring[slot].pc & 63u] &= ~bit;
+            qring[slot] = now;
+            qslots[pc_before & 63u] |= bit;
         }
         if (s_pre_opcode_hook_count > 0 &&
             (s_pre_opcode_hook_pcs[(pc_before & 0xFFFFu) >> 3] >>
