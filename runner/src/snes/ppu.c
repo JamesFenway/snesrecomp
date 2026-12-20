@@ -2322,7 +2322,12 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
     PpuDrawBackground_4bpp_opt(ppu, y, sub, 0, 0xc000, 0x8000);
     PpuDrawBackground_4bpp_opt(ppu, y, sub, 1, 0xb100, 0x7100);
   } else if (PPU_mode(ppu) == 3) {
-    if (ppu->lineHasSprites) { PPU_T0; PpuDrawSprites(ppu, y, sub, true); PPU_ACC(g_ppu_sec_spr_ms); }
+    if (ppu->lineHasSprites) {
+      PPU_T0_DECL
+      PPU_T0;
+      PpuDrawSprites(ppu, y, sub, true);
+      PPU_ACC(g_ppu_sec_spr_ms);
+    }
     PpuDrawBackground_8bpp(ppu, y, sub, 0, 0xc000, 0x8000);
     if (PPU_bigTiles(ppu, 1))
       PpuDrawBackgroundBig(ppu, &ppu->bgBuffers[sub], y, sub, 1, 4,
