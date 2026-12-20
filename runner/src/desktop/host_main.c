@@ -4222,7 +4222,10 @@ error_reading:;
       continue;   /* guest was frozen: no frame to run or present */
     }
     g_open_launcher_hotkey = 0;
-    if ((g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
+    /* Consume the key before the modal loop can continue the outer loop. */
+    const int rewind_requested = g_rewind_hotkey;
+    g_rewind_hotkey = 0;
+    if ((rewind_requested || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
         !snes_savestate_menu_is_open()) {
       /* Refused during netplay by snes_rewind_open() itself: one machine
        * cannot move its own clock backwards while a peer is watching. */
@@ -4231,7 +4234,6 @@ error_reading:;
         continue;   /* guest was frozen: no frame to run or present */
       }
     }
-    g_rewind_hotkey = 0;
     /* Exactly ONE poll_open per frame: it latches the previous word to edge
      * detect on, so a second call in the same frame eats the edge. */
     (void)snes_savestate_menu_poll_open(human);
