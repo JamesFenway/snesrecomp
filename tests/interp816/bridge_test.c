@@ -519,6 +519,34 @@ int main(void) {
 
     paired_continuation_bank_cases();
 
+    /* One immediate load, then yield at the deadline. The flat test bus
+     * and the cartridge deliberately contain different bytes. Check both
+     * LoROM mirrors, including the mask wrap and the two bus latches. */
+    for (unsigned fast = 0; fast < 2; ++fast) {
+        memset(RAM, 0, MEMSZ);
+        init_cpu();
+        g_memsel = 1;
+        g_test_cart.romSize = 0x10000;
+        g_test_cart.romMask = 0xffff;
+        RAM[0x8000] = 0xa9;
+        RAM[0x8001] = 0x75;
+        uint32_t start = fast ? 0x838000 : 0x038000;
+        interp_bridge_set_master_deadline(1);
+        int rc = interp_bridge_run_until_quiescent(&g_c, start);
+        CHECK(rc == 1 && interp_bridge_lle_resume_pc() == start + 2,
+              "LoROM fetch at $%06X did not stop after one instruction", start);
+        CHECK(g_c.A == 0x75 && g_c.open_bus == 0x75 &&
+              g_test_cart.cpuBusAddress == start + 1,
+              "LoROM immediate or bus latches incorrect at $%06X", start);
+        CHECK(g_c.master_cycles == (fast ? 12u : 16u),
+              "LoROM fetch timing at $%06X: %llu", start,
+              (unsigned long long)g_c.master_cycles);
+        interp_bridge_set_master_deadline(0);
+        g_test_cart.romMask = 0;
+        g_test_cart.romSize = MEMSZ;
+        g_memsel = 0;
+    }
+
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),
           "inactive non-SA1 timeline must use legacy catch-up");

@@ -242,6 +242,19 @@ static void bridge_sync_beam_for_status_read(CpuState *cpu, uint32_t adr) {
 static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     CpuState *cpu = (CpuState *)mem;
     bridge_timing_bus(adr);
+    /* Plain LoROM in system banks $00-$3F/$80-$BF, upper half only.
+     * These reads are stable and never touch MMIO, SRAM or WRAM. Keep
+     * both bus latches as in cpu_read8 and charge every real transfer.
+     * A missing mask (including odd ROM sizes) uses the general path. */
+    if ((adr & 0x408000u) == 0x8000u && g_snes) {
+        Cart *cart = g_snes->cart;
+        if (cart && cart->type == CART_LOROM && cart->romMask && cart->rom) {
+            const uint32_t offset = ((adr & 0x3f0000u) >> 1) | (adr & 0x7fffu);
+            cart->cpuBusAddress = adr & 0xffffffu;
+            cpu->open_bus = cart->rom[offset & cart->romMask];
+            return cpu->open_bus;
+        }
+    }
     if (!bridge_read_is_stable(adr)) s_interp_volatile_read_epoch++;
     int continuous=bridge_continuous_read(adr);
     if (continuous) s_interp_continuous_read_epoch++;
