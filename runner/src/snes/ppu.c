@@ -1090,6 +1090,39 @@ static bool PpuViewportAllows(Ppu *ppu, uint layer, int screen_x,
   return layer != 0 || (screen_x >= 0 && screen_x < kPpuXPixels);
 }
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+
+// Each byte holds one bitplane. Multiply by a different power of two
+// per lane to bring the source bits to positions 7 and 15 in parallel.
+static inline __m128i ExpandPlanePair(uint16_t planes, __m128i shifts) {
+  __m128i row = _mm_mullo_epi16(_mm_set1_epi16((short)planes), shifts);
+  return _mm_or_si128(_mm_and_si128(_mm_srli_epi16(row, 7), _mm_set1_epi16(1)),
+                      _mm_and_si128(_mm_srli_epi16(row, 14), _mm_set1_epi16(2)));
+}
+
+static inline void DrawFullTile(PpuZbufType *dst, uint32 bits, PpuZbufType z,
+                                bool flipped, bool four_bpp) {
+  __m128i shifts = flipped ? _mm_setr_epi16(128,64,32,16,8,4,2,1)
+                           : _mm_setr_epi16(1,2,4,8,16,32,64,128);
+  __m128i pixels = ExpandPlanePair((uint16_t)bits, shifts);
+  if (four_bpp) {
+    __m128i high = ExpandPlanePair((uint16_t)(bits >> 16), shifts);
+    pixels = _mm_or_si128(pixels, _mm_slli_epi16(high, 2));
+  }
+  __m128i old = _mm_loadu_si128((const __m128i *)dst);
+  __m128i base = _mm_set1_epi16((short)z);
+  // Saturating unsigned subtraction is zero when old >= z. Preserve
+  // those pixels and transparent palette indices, including priority ties.
+  __m128i zero = _mm_setzero_si128();
+  __m128i keep = _mm_or_si128(_mm_cmpeq_epi16(pixels, zero),
+                              _mm_cmpeq_epi16(_mm_subs_epu16(base, old), zero));
+  __m128i color = _mm_add_epi16(base, pixels);
+  _mm_storeu_si128((__m128i *)dst, _mm_or_si128(_mm_and_si128(keep, old),
+                                               _mm_andnot_si128(keep, color)));
+}
+#endif
+
 // Draw a whole line of a 4bpp background layer into bgBuffers
 static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
                                    uint y, bool sub, uint layer,
@@ -1101,11 +1134,11 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
           ws_bias[windex])
 #define DO_PIXEL(i) do { \
   pixel = (bits >> i) & 1 | (bits >> (7 + i)) & 2 | (bits >> (14 + i)) & 4 | (bits >> (21 + i)) & 8; \
-  if (VIEWPORT_ALLOWED(i) && (bits & (0x01010101 << i)) && z > dstz[i]) dstz[i] = z + pixel; } while (0)
+  if (VIEWPORT_ALLOWED(i) && (bits & (0x01010101u << i)) && z > dstz[i]) dstz[i] = z + pixel; } while (0)
 #define DO_PIXEL_HFLIP(i) do { \
   pixel = (bits >> (7 - i)) & 1 | (bits >> (14 - i)) & 2 | (bits >> (21 - i)) & 4 | (bits >> (28 - i)) & 8; \
   if (VIEWPORT_ALLOWED(i) && (bits & (0x80808080 >> i)) && z > dstz[i]) dstz[i] = z + pixel; } while (0)
-#define READ_BITS(ta, tile) (addr = &PpuRenderVram(ppu)[((ta) + (tile) * 16) & 0x7fff], addr[0] | addr[8] << 16)
+#define READ_BITS(ta, tile) (addr = &PpuRenderVram(ppu)[((ta) + (tile) * 16) & 0x7fff], addr[0] | (uint32)addr[8] << 16)
   enum { kPaletteShift = 6 };
   if (!IS_SCREEN_ENABLED(ppu, sub, layer))
     return;  // layer is completely hidden
@@ -1170,6 +1203,11 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
       uint32 bits = READ_BITS(ta, tile & 0x3ff);
       if (bits) {
         z += ((tile & 0x1c00) >> kPaletteShift);
+#if defined(__SSE2__)
+        if (!ppu->widescreenLineEnhancer) {
+          DrawFullTile(dstz, bits, z, tile & 0x4000, true);
+        } else
+#endif
         if (tile & 0x4000) {
           DO_PIXEL(0); DO_PIXEL(1); DO_PIXEL(2); DO_PIXEL(3);
           DO_PIXEL(4); DO_PIXEL(5); DO_PIXEL(6); DO_PIXEL(7);
@@ -1646,6 +1684,9 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
       uint32 bits = READ_BITS(ta, tile & 0x3ff);
       if (bits) {
         z += ((tile & 0x1c00) >> kPaletteShift);
+#if defined(__SSE2__)
+        DrawFullTile(dstz, bits, z, tile & 0x4000, false);
+#else
         if (tile & 0x4000) {
           DO_PIXEL(0); DO_PIXEL(1); DO_PIXEL(2); DO_PIXEL(3);
           DO_PIXEL(4); DO_PIXEL(5); DO_PIXEL(6); DO_PIXEL(7);
@@ -1653,6 +1694,7 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
           DO_PIXEL_HFLIP(0); DO_PIXEL_HFLIP(1); DO_PIXEL_HFLIP(2); DO_PIXEL_HFLIP(3);
           DO_PIXEL_HFLIP(4); DO_PIXEL_HFLIP(5); DO_PIXEL_HFLIP(6); DO_PIXEL_HFLIP(7);
         }
+#endif
       }
       dstz += 8, w -= 8;
     }
@@ -1690,7 +1732,7 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
       (int)(dstz + (i) - dstbuf->data - kPpuExtraLeftRight))
 #define GET_PIXEL() pixel = (bits) & 1 | (bits >> 7) & 2 | (bits >> 14) & 4 | (bits >> 21) & 8
 #define GET_PIXEL_HFLIP() pixel = (bits >> 7) & 1 | (bits >> 14) & 2 | (bits >> 21) & 4 | (bits >> 28) & 8
-#define READ_BITS(ta, tile) (addr = &PpuRenderVram(ppu)[((ta) + (tile) * 16) & 0x7fff], addr[0] | addr[8] << 16)
+#define READ_BITS(ta, tile) (addr = &PpuRenderVram(ppu)[((ta) + (tile) * 16) & 0x7fff], addr[0] | (uint32)addr[8] << 16)
   enum { kPaletteShift = 6 };
   if (!IS_SCREEN_ENABLED(ppu, sub, layer))
     return;  // layer is completely hidden
@@ -3136,7 +3178,7 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
       int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) |
                      (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
             const uint16 *addr = &PpuRenderVram(ppu)[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
-            uint32 plane = addr[0] | addr[8] << 16;
+            uint32 plane = addr[0] | (uint32)addr[8] << 16;
             int px_left = IntMax(-(col + x + kPpuExtraLeftRight), 0);
             int px_right = IntMin(256 + kPpuExtraLeftRight - (col + x), 8);
             PpuZbufType *dst = ppu->objBuffer.data + col + x + px_left + kPpuExtraLeftRight;

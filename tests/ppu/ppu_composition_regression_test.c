@@ -62,6 +62,9 @@ void WsShadowOnVramWrite(uint16_t word_adr, uint16_t value) {
 }
 
 #ifndef PPU_COMPOSITION_PPU_INCLUDE
+#ifdef __SSE2__
+#define TEST_FULL_TILE_SSE2 1
+#endif
 #define PPU_COMPOSITION_PPU_INCLUDE "../../runner/src/snes/ppu.c"
 #endif
 #include PPU_COMPOSITION_PPU_INCLUDE
@@ -81,6 +84,36 @@ static int fail_at(const char *name, int iter, int index,
           name, iter, index, got, want);
   return 1;
 }
+
+#ifdef TEST_FULL_TILE_SSE2
+static int test_full_tiles(void) {
+  uint32_t seed = 12345;
+  for (int bpp = 2; bpp <= 4; bpp += 2) {
+    for (int flip = 0; flip < 2; flip++) {
+      for (int row = 0; row < 65536; row++) {
+        uint32_t bits = (uint32_t)row;
+        if (bpp == 4) bits |= rng_next(&seed) << 16;
+        uint16_t z = (uint16_t)(rng_next(&seed) & 0xfff0);
+        uint16_t buf[10], want[10];
+        buf[0] = want[0] = buf[9] = want[9] = 0xbeef;
+        for (int i = 0; i < 8; i++) {
+          unsigned pixel = 0;
+          for (int plane = 0; plane < bpp; plane++)
+            pixel |= ((bits >> (8 * plane + (flip ? i : 7 - i))) & 1u) << plane;
+          uint16_t old = (row + i) % 3 == 0 ? z : (uint16_t)rng_next(&seed);
+          buf[i + 1] = old;
+          want[i + 1] = pixel && z > old ? z + pixel : old;
+        }
+        DrawFullTile(buf + 1, bits, z, flip, bpp == 4);
+        for (int i = 0; i < 10; i++)
+          if (buf[i] != want[i])
+            return fail_at("full tile", row, i, buf[i], want[i]);
+      }
+    }
+  }
+  return 0;
+}
+#endif
 
 static int test_color_window_edges_strict(Ppu *ppu) {
   uint32_t rng = 0xa5a55a5au;
@@ -244,6 +277,9 @@ int main(int argc, char **argv) {
     ppu_free(ppu);
     return failures ? 1 : 0;
   }
+#ifdef TEST_FULL_TILE_SSE2
+  failures += test_full_tiles();
+#endif
   failures += test_color_window_edges_strict(ppu);
   if (failures == 0)
     failures += print_render_digest(ppu);
