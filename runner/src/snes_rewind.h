@@ -59,6 +59,10 @@ int snes_rewind_enabled(void);
  * save-state menu is up, and never during netplay). */
 void snes_rewind_note_frame(void);
 
+/* Combined alternative for hosts with a completed raster every guest frame.
+ * Only samples the buffer when a capture is due. Never retains the pointer. */
+void snes_rewind_note_raster(const uint32_t *fb, int width, int height);
+
 /* Offer the presented frame as the thumbnail for the NEXT capture. Cheap: it
  * downsamples into a small fixed buffer and keeps nothing else. */
 void snes_rewind_note_framebuffer(const uint32_t *fb, int width, int height);

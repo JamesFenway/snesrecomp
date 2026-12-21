@@ -24,10 +24,12 @@
 #include "common_rtl.h"
 #include "netplay/snes_netplay.h"
 
-/* Thumbnail geometry matches the save-state menu so the two overlays look
- * like one product rather than two features. */
-#define RW_THUMB_W 128
-#define RW_THUMB_H 112
+/* Store only visible pixels. Keep the old 128x112 sampling grid so
+ * collapsing the two nearest-neighbour passes preserves both roundings. */
+#define RW_GRID_W 128
+#define RW_GRID_H 112
+#define RW_CELL_W 72
+#define RW_CELL_H 63
 
 #define RW_DEPTH_DEFAULT   60
 #define RW_DEPTH_MIN        4
@@ -40,7 +42,7 @@ typedef struct {
     uint8_t *blob;                     /* one whole-machine snapshot */
     size_t   len;
     size_t   cap;
-    uint32_t thumb[RW_THUMB_W * RW_THUMB_H];
+    uint32_t thumb[RW_CELL_W * RW_CELL_H];
     int      have_thumb;
     int      valid;
 } RwSlot;
@@ -59,7 +61,7 @@ static int      s_frame_tick;
 static int      s_open;
 static int      s_sel;                 /* 0 = newest, grows going back */
 
-static uint32_t s_live_thumb[RW_THUMB_W * RW_THUMB_H];
+static uint32_t s_live_thumb[RW_CELL_W * RW_CELL_H];
 static int      s_have_live_thumb;
 
 /* ---- env ---------------------------------------------------------------- */
@@ -169,6 +171,8 @@ static void capture(void) {
         /* Did not fit, or the machine refused. Record nothing rather than a
          * partial snapshot: restoring one would put the machine into a state
          * that never existed. */
+        /* On wrap the write may have damaged the oldest live slot. */
+        if (s_count == s_depth) --s_count;
         slot->valid = 0;
         return;
     }
@@ -182,7 +186,7 @@ static void capture(void) {
     if (s_count < s_depth) s_count++;
 }
 
-void snes_rewind_note_frame(void) {
+void snes_rewind_note_raster(const uint32_t *fb, int width, int height) {
     if (!snes_rewind_enabled() || s_open) return;
     /* Rewinding is one machine moving its own clock backwards. Two peers
      * cannot do that independently and still agree, so there is nothing to
@@ -192,18 +196,23 @@ void snes_rewind_note_frame(void) {
 #endif
     if (++s_frame_tick < s_interval) return;
     s_frame_tick = 0;
+    if (fb) snes_rewind_note_framebuffer(fb, width, height);
     capture();
+}
+
+void snes_rewind_note_frame(void) {
+    snes_rewind_note_raster(NULL, 0, 0);
 }
 
 void snes_rewind_note_framebuffer(const uint32_t *fb, int width, int height) {
     int x, y;
     if (!snes_rewind_enabled() || !fb || width <= 0 || height <= 0 || s_open)
         return;
-    for (y = 0; y < RW_THUMB_H; y++) {
-        const uint32_t *row = fb + (size_t)(y * height / RW_THUMB_H) * (size_t)width;
-        uint32_t *out = s_live_thumb + (size_t)y * RW_THUMB_W;
-        for (x = 0; x < RW_THUMB_W; x++)
-            out[x] = row[x * width / RW_THUMB_W] | 0xFF000000u;
+    for (y = 0; y < RW_CELL_H; y++) {
+        const uint32_t *row = fb + (size_t)((y * RW_GRID_H / RW_CELL_H) * height / RW_GRID_H) * (size_t)width;
+        uint32_t *out = s_live_thumb + (size_t)y * RW_CELL_W;
+        for (x = 0; x < RW_CELL_W; x++)
+            out[x] = row[(x * RW_GRID_W / RW_CELL_W) * width / RW_GRID_W] | 0xFF000000u;
     }
     s_have_live_thumb = 1;
 }
@@ -294,8 +303,6 @@ int snes_rewind_remaining(void) {
  */
 #define RW_STRIP_W   512
 #define RW_STRIP_H   176   /* caption 34 + thumbs 63 + hint row 32 + margins */
-#define RW_CELL_W     72
-#define RW_CELL_H     63
 #define RW_CELL_GAP    6
 #define RW_CAPTION_Y  10
 
@@ -327,16 +334,11 @@ static void strip_frame(int x0, int y0, int w, int h, uint32_t col, int t) {
     strip_fill(x0 + w - t, y0, t, h, col);
 }
 
-static void strip_thumb(const uint32_t *thumb, int x0, int y0, int w, int h) {
-    int x, y;
-    for (y = 0; y < h; y++) {
-        const uint32_t *row = thumb + (size_t)(y * RW_THUMB_H / h) * RW_THUMB_W;
-        for (x = 0; x < w; x++) {
-            const int dx = x0 + x, dy = y0 + y;
-            if (dx < 0 || dx >= RW_STRIP_W || dy < 0 || dy >= RW_STRIP_H) continue;
-            s_strip[dy * RW_STRIP_W + dx] = row[x * RW_THUMB_W / w] | 0xFF000000u;
-        }
-    }
+/* The visible cell count and caption offset keep each cell inside the strip. */
+static void strip_thumb(const uint32_t *thumb, int x0, int y0) {
+    for (int y = 0; y < RW_CELL_H; y++)
+        memcpy(&s_strip[(y0 + y) * RW_STRIP_W + x0], thumb + y * RW_CELL_W,
+               RW_CELL_W * sizeof(*thumb));
 }
 
 /* Title and how far back the selection is, over a bar tracking the same thing.
@@ -422,14 +424,14 @@ int snes_rewind_overlay_image(const uint32_t **pixels, int *w, int *h) {
     if (first < 0) first = 0;
 
     x = 12;
-    for (i = 0; i < visible && first + i < s_count; i++) {
+    for (i = 0; i < visible; i++) {
         /* Rightmost cell is the newest, so draw the window in reverse. */
         const int sel = first + (visible - 1 - i);
         const RwSlot *slot = (sel >= 0 && sel < s_count) ? slot_at(sel) : NULL;
         const int cx = x + i * (RW_CELL_W + RW_CELL_GAP);
         if (!slot) continue;
         if (slot->have_thumb)
-            strip_thumb(slot->thumb, cx, strip_y, RW_CELL_W, RW_CELL_H);
+            strip_thumb(slot->thumb, cx, strip_y);
         else
             strip_fill(cx, strip_y, RW_CELL_W, RW_CELL_H, 0xFF202028u);
         strip_frame(cx - 1, strip_y - 1, RW_CELL_W + 2, RW_CELL_H + 2,

@@ -399,11 +399,21 @@ static void WaitUntil(double deadline) {
    * iteration unnecessarily overshoots near deadlines. */
   double now = MonotonicSeconds();
   while (now < deadline) {
+#if SNESRECOMP_SDL3
+    /* Sleep through the fractional millisecond too. Leave a short margin
+     * for scheduler jitter without polling for a full millisecond. */
+    double remaining = deadline - now;
+    if (remaining > 0.00015)
+      SDL_DelayNS((Uint64)((remaining - 0.00010) * 1e9));
+    else
+      SDL_Delay(0);
+#else
     double remaining_ms = (deadline - now) * 1000;
     if (remaining_ms > 1.5)
       SDL_Delay((Uint32)(remaining_ms - 0.5));
     else
       SDL_Delay(0);
+#endif
     now = MonotonicSeconds();
   }
   ProfileEnd(kProfileWait, profile_start);
@@ -1296,9 +1306,10 @@ static void NoteStateFrame(void) {
   if (g_ppu && g_ppu->renderBuffer) {
     int width = g_game->native_widescreen ? g_snes_width : 256;
     snes_savestate_menu_note_frame((const uint32_t *)g_ppu->renderBuffer, width, g_snes_height);
-    snes_rewind_note_framebuffer((const uint32_t *)g_ppu->renderBuffer, width, g_snes_height);
+    snes_rewind_note_raster((const uint32_t *)g_ppu->renderBuffer, width, g_snes_height);
+  } else {
+    snes_rewind_note_frame();
   }
-  snes_rewind_note_frame();
 }
 
 /* CONTINUE (SnesDesktopHostGame.continue_label): at every quit made while

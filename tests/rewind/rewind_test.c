@@ -29,11 +29,13 @@ static void check(int ok, const char *what) {
 static uint32_t g_fake_frame;      /* "the machine": one number */
 static uint32_t g_restored;        /* what the last load put back */
 static int      g_refuse_load;
+static int      g_refuse_save;
 
 size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
     if (capacity < sizeof(uint32_t) * 2) return 0;
     ((uint32_t *)data)[0] = 0x5245574eu;      /* 'REWN' */
     ((uint32_t *)data)[1] = g_fake_frame;
+    if (g_refuse_save) return 0;   /* failure after overwriting the slot */
     return sizeof(uint32_t) * 2;
 }
 
@@ -124,6 +126,42 @@ int main(void) {
         check(!snes_rewind_is_open(), "and leaves the overlay closed");
     }
 
+    snes_rewind_shutdown();
+    setenv("SNESRECOMP_REWIND_DEPTH", "4", 1);
+    setenv("SNESRECOMP_REWIND_INTERVAL", "2", 1);
+    snes_rewind_configure();
+    {
+        enum { W = 341, H = 239 };
+        static uint32_t fb[W * H];
+        const uint32_t *pixels = NULL;
+        int w, h, matches = 1;
+        for (int i = 0; i < W * H; ++i) fb[i] = i;
+        for (g_fake_frame = 1; g_fake_frame <= 8; ++g_fake_frame)
+            snes_rewind_note_raster(fb, W, H);
+        check(snes_rewind_open() && snes_rewind_remaining() == 3,
+              "paired raster captures respect the interval");
+        /* The second newest cell has a single-pixel border outside the image. */
+        if (!snes_rewind_overlay_image(&pixels, &w, &h) || w != 512 || h != 176)
+            matches = 0;
+        for (int y = 0; matches && y < 63; ++y)
+            for (int x = 0; x < 72; ++x) {
+                int sx = (x * 128 / 72) * W / 128;
+                int sy = (y * 112 / 63) * H / 112;
+                if (pixels[(42 + y) * w + 12 + 4 * 78 + x] !=
+                    (fb[sy * W + sx] | 0xff000000u)) matches = 0;
+            }
+        check(matches, "filmstrip matches both legacy sampling passes pixel for pixel");
+        snes_rewind_close();
+        g_refuse_save = 1;
+        advance(2);
+        g_refuse_save = 0;
+        check(snes_rewind_open() && snes_rewind_remaining() == 2,
+              "failed overwrite removes the damaged oldest snapshot");
+        snes_rewind_step(-1);
+        snes_rewind_step(-1);
+        snes_rewind_commit();
+        check(g_restored == 4, "oldest surviving snapshot still restores");
+    }
     snes_rewind_shutdown();
     printf(failures ? "FAILED\n" : "PASSED\n");
     return failures;
