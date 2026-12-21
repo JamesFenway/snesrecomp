@@ -1444,6 +1444,11 @@ static void interp_hist_dump(void) {
         if (bank_pcs[b])
             fprintf(stderr, "  $%02X  %5u PCs  %12llu steps\n", b, bank_pcs[b],
                     (unsigned long long)bank_steps[b]);
+    /* The legacy renderer bypasses the instrumented line path. */
+    if (ln + hd <= 0.0) {
+        fprintf(stderr, "\n[ppu_split] no timed lines or HDMA samples\n");
+        return;
+    }
     fprintf(stderr,
         "\n[ppu_split] frames=%ld facade=%.1fms => phases per frame:\n",
         nframes, (ln + hd) / nframes);
@@ -1451,7 +1456,7 @@ static void interp_hist_dump(void) {
         "  eval(sprites-oam) %8.3f ms/f  %6.1f%%\n"
         "  bg(main+sub)      %8.3f ms/f  %6.1f%%   <- BG1/BG2/BG3 tile blit\n"
         "  sprites(draw)     %8.3f ms/f  %6.1f%%\n"
-        "  compose/colormath %8.3f ms/f  %6.1f%%   <- window+color math mix\n"
+        "  other line work   %8.3f ms/f  %6.1f%%   <- includes untimed drawing and color math\n"
         "  hdma              %8.3f ms/f  %6.1f%%\n",
         ev / nframes, ev / (ln + hd) * 100.0,
         bg / nframes, bg / (ln + hd) * 100.0,
@@ -1609,7 +1614,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         }
         if ((s_interp_prof_start < 0 || snes_frame_counter >= s_interp_prof_start) &&
             (s_interp_prof_end < 0 || snes_frame_counter <= s_interp_prof_end)) {
-            if (s_interp_prof_start >= 0 && s_interp_ppu_start_frame < 0) {
+            if (s_interp_ppu_start_frame < 0) {
                 extern void ppu_sec_reset(void);
                 s_interp_ppu_start_frame = snes_frame_counter;
                 ppu_sec_reset();   /* PPU phase-ms split covers window only */
